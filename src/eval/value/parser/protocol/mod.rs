@@ -15,6 +15,7 @@ pub mod json_exact;
 mod json_impl;
 pub mod keyval;
 pub mod kvarr;
+pub mod obj;
 pub mod proto_text;
 pub mod xml;
 

@@ -1,4 +1,12 @@
 # Changelog
+## [0.10.0] - 2026-12-07
+
+### Added
+- **WPL `obj` 类型与整对象捕获**：`json(obj@metric, ...)` / `exact_json(obj@metric, ...)` 可以把指定路径整体收成一个 `Obj` 字段，不再展平成 `metric/<key>`；对象内部未声明的键会原样保留。`obj` 也可作为独立类型解析 JSON 对象，并可用于 `array/obj`。
+
+### Fixed
+- JSON 对象 / 对象数组里的字符串值不再被 `trim`，首尾空格与转义行为与展平路径保持一致。
+
 ## [0.9.1] - 2026-11-14
 
 ### Fixed

@@ -326,6 +326,21 @@ impl JsonProc {
                 return Ok(());
             }
             Value::Object(o) => {
+                // `obj@<path>`（如 `json(obj@metric, ...)`）表示整个对象作为一个
+                // `Obj` 字段整体收取，而不是继续展平成 `<path>/<key>` 叶子字段。
+                // 这样下游 OML 才能拿到完整对象（含契约里未声明的动态 label）。
+                if let Some(cnf) = sub_conf_opt
+                    && cnf.meta_type == DataType::Obj
+                {
+                    // 内部路径按原始 JSON key 构建，字段名再应用 rename。
+                    if let Some(mut field) =
+                        Self::proc_array_value(parent, v, name, depth + 1, max_depth)
+                    {
+                        field.set_name(run_key);
+                        out.push(field);
+                    }
+                    return Ok(());
+                }
                 Self::proc_json_map(
                     e_id,
                     fpu,
@@ -344,6 +359,15 @@ impl JsonProc {
         }
 
         Ok(())
+    }
+
+    /// 将 JSON 值递归转换为 `Obj` 值（仅接受 JSON Object）。
+    pub(crate) fn value_to_object(v: &Value) -> Option<ObjectValue> {
+        let field = Self::proc_array_value("", v, "", 0, Self::MAX_DEPTH)?;
+        match field.get_value() {
+            wp_model_core::model::Value::Obj(obj) => Some(obj.clone()),
+            _ => None,
+        }
     }
 
     fn proc_array_value(
@@ -386,11 +410,9 @@ impl JsonProc {
                 }
             }
             Value::String(_) => {
-                let v_str = v.to_string();
-                return Some(DataField::from_chars(
-                    name.to_string(),
-                    v_str.trim_matches('"').trim().to_string(),
-                ));
+                // 与展平路径保持一致：保留原始转义，不 trim 字符串内容。
+                let raw = Self::string_preserve_escapes(v);
+                return Some(DataField::from_chars(name.to_string(), raw));
             }
             Value::Array(arr) => {
                 let mut dat = Vec::with_capacity(10);

@@ -96,6 +96,131 @@ mod tests {
     }
 
     #[test]
+    fn test_json_obj_capture_whole_object() -> WplCodeResult<()> {
+        // `obj@metric` 应把 metric 整体收成一个 Obj 字段，而不是展平成
+        // metric/__name__、metric/op ... 这样下游 OML 才能透传动态 label。
+        let mut data = r#"{"metric":{"__name__":"pg.io.bytes.total","op":"read","backend":"wal","nested":{"a":1},"arr":[1,2]},"values":[1.0]}"#;
+        let conf = WplField::try_parse("json(obj@metric, auto@values)").assert();
+        let fields = ParserTUnit::new(JsonP::default(), conf)
+            .verify_parse_suc(&mut data)
+            .assert();
+        let tdc = DataRecord::from(fields);
+
+        // 不再有展平后的 metric/<key> 叶子字段。
+        assert!(tdc.field("metric/op").is_none());
+
+        let metric = tdc.field("metric").expect("metric obj").as_field();
+        assert_eq!(metric.get_meta(), &DataType::Obj);
+        let wp_model_core::model::Value::Obj(obj) = metric.get_value() else {
+            panic!("metric should be Obj, got {:?}", metric.get_value());
+        };
+        assert!(matches!(
+            obj.get("op").unwrap().get_value(),
+            wp_model_core::model::Value::Chars(v) if v == "read"
+        ));
+        assert!(matches!(
+            obj.get("backend").unwrap().get_value(),
+            wp_model_core::model::Value::Chars(v) if v == "wal"
+        ));
+        // 契约外的嵌套对象 / 数组也必须原样保留。
+        assert!(matches!(
+            obj.get("nested").unwrap().get_value(),
+            wp_model_core::model::Value::Obj(_)
+        ));
+        assert!(matches!(
+            obj.get("arr").unwrap().get_value(),
+            wp_model_core::model::Value::Array(_)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn test_json_obj_capture_rename_nested_and_verbatim_strings() -> WplCodeResult<()> {
+        // 嵌套路径 + rename；对象内字符串必须原样保留（含首尾空格与转义），
+        // 超出 i64 的整数按字符串保留（与展平路径一致）。
+        let mut data = r#"{"a":{"b":{"op":"read","pad":"  x  ","path":"c:\\tmp\\a","big":18446744073709551615}}}"#;
+        let conf = WplField::try_parse("json(obj@a/b:payload)").assert();
+        let fields = ParserTUnit::new(JsonP::default(), conf)
+            .verify_parse_suc(&mut data)
+            .assert();
+        let tdc = DataRecord::from(fields);
+        let payload = tdc.field("payload").expect("payload obj").as_field();
+        assert_eq!(payload.get_meta(), &DataType::Obj);
+        let wp_model_core::model::Value::Obj(obj) = payload.get_value() else {
+            panic!("payload should be Obj");
+        };
+        assert!(matches!(
+            obj.get("pad").unwrap().get_value(),
+            wp_model_core::model::Value::Chars(v) if v == "  x  "
+        ));
+        assert!(matches!(
+            obj.get("path").unwrap().get_value(),
+            wp_model_core::model::Value::Chars(v) if v == r"c:\\tmp\\a"
+        ));
+        assert!(matches!(
+            obj.get("big").unwrap().get_value(),
+            wp_model_core::model::Value::Chars(v) if v == "18446744073709551615"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn test_json_array_obj_string_is_verbatim() -> WplCodeResult<()> {
+        // array/json 下对象字段的字符串不应被 trim（与对象整体捕获保持一致）。
+        let mut data = r#"{"details":[{"pad":"  x  ","path":"c:\\tmp\\a"}]}"#;
+        let conf = WplField::try_parse("json(array/json@details:event_detail)").assert();
+        let fields = ParserTUnit::new(JsonP::default(), conf)
+            .verify_parse_suc(&mut data)
+            .assert();
+        let tdc = DataRecord::from(fields);
+        let detail = tdc.field("event_detail").expect("event_detail").as_field();
+        let wp_model_core::model::Value::Array(items) = detail.get_value() else {
+            panic!("event_detail should be Array");
+        };
+        let wp_model_core::model::Value::Obj(first) = items[0].get_value() else {
+            panic!("event_detail[0] should be Obj");
+        };
+        assert!(matches!(
+            first.get("pad").unwrap().get_value(),
+            wp_model_core::model::Value::Chars(v) if v == "  x  "
+        ));
+        assert!(matches!(
+            first.get("path").unwrap().get_value(),
+            wp_model_core::model::Value::Chars(v) if v == r"c:\\tmp\\a"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn test_json_obj_capture_optional_missing() -> WplCodeResult<()> {
+        let mut data = r#"{"values":[1.0]}"#;
+        let conf = WplField::try_parse("json(opt(obj)@metric, auto@values)").assert();
+        let fields = ParserTUnit::new(JsonP::default(), conf)
+            .verify_parse_suc(&mut data)
+            .assert();
+        let tdc = DataRecord::from(fields);
+        assert!(tdc.field("metric").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn test_json_obj_capture_empty_object() -> WplCodeResult<()> {
+        let mut data = r#"{"metric":{}}"#;
+        let conf = WplField::try_parse("json(obj@metric)").assert();
+        let fields = ParserTUnit::new(JsonP::default(), conf)
+            .verify_parse_suc(&mut data)
+            .assert();
+        let tdc = DataRecord::from(fields);
+        let metric = tdc.field("metric").expect("metric obj").as_field();
+        assert_eq!(metric.get_meta(), &DataType::Obj);
+        let wp_model_core::model::Value::Obj(obj) = metric.get_value() else {
+            panic!("metric should be Obj");
+        };
+        assert!(obj.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn test_json_base64() -> WplCodeResult<()> {
         let conf = wpl_rule
             .parse("rule test {(json(base64@a:_a, _@c))}")

@@ -54,6 +54,7 @@ mod tests {
     use orion_error::dev::testing::TestAssert;
 
     use crate::parser::error::WplCodeResult;
+    use wp_model_core::model::{DataRecord, DataType, Value};
 
     #[test]
     fn test_json() -> WplCodeResult<()> {
@@ -71,6 +72,34 @@ mod tests {
         ParserTUnit::new(ExactJsonP::default(), conf.clone())
             .verify_parse_suc(&mut data)
             .assert();
+        Ok(())
+    }
+
+    #[test]
+    fn test_exact_json_obj_capture_keeps_unknown_keys() -> WplCodeResult<()> {
+        // exact_json 下，`obj@metric` 仍应保留对象内部未声明的键。
+        let mut data = r#"{"metric":{"__name__":"x","op":"read","unknown":1}}"#;
+        let conf = WplField::try_parse("exact_json(obj@metric)").assert();
+        let fields = ParserTUnit::new(ExactJsonP::default(), conf)
+            .verify_parse_suc(&mut data)
+            .assert();
+        let tdc = DataRecord::from(fields);
+        let metric = tdc.field("metric").expect("metric obj").as_field();
+        assert_eq!(metric.get_meta(), &DataType::Obj);
+        let Value::Obj(obj) = metric.get_value() else {
+            panic!("metric should be Obj");
+        };
+        assert!(obj.get("unknown").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn test_exact_json_obj_capture_still_requires_siblings() -> WplCodeResult<()> {
+        // obj 捕获只放宽对象内部，不改变 exact_json 对同级必选字段的校验。
+        let mut data = r#"{"metric":{"op":"read"},"values":[1.0]}"#;
+        let conf =
+            WplField::try_parse("exact_json(obj@metric, auto@values, auto@timestamps)").assert();
+        ParserTUnit::new(ExactJsonP::default(), conf).verify_parse_fail(&mut data);
         Ok(())
     }
 

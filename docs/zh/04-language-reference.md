@@ -77,24 +77,25 @@
 | 30 | 数字数组 | `array/digit` | `[1,2,3]` | 数字数组 |
 | 31 | 字符串数组 | `array/chars` | `["a","b"]` | 字符串数组 |
 | 32 | XML | `xml` | `<root><k>v</k></root>` | XML 文档，按元素名/路径提取 |
+| 33 | 对象 | `obj` | `{"k":"v"}` | JSON 对象；`json(obj@path)` 时把该路径整体收成一个 obj 字段 |
 
 ### 协议类型
 
 | # | 类型 | 标识符 | 样例 | 说明 |
 |---|------|--------|------|------|
-| 33 | HTTP请求 | `http/request` | `GET /path HTTP/1.1` | HTTP 请求行 |
-| 34 | HTTP状态 | `http/status` | `200`, `404` | HTTP 状态码 |
-| 35 | User-Agent | `http/agent` | `Mozilla/5.0...` | 浏览器 UA |
-| 36 | HTTP方法 | `http/method` | `GET`, `POST` | HTTP 方法 |
+| 34 | HTTP请求 | `http/request` | `GET /path HTTP/1.1` | HTTP 请求行 |
+| 35 | HTTP状态 | `http/status` | `200`, `404` | HTTP 状态码 |
+| 36 | User-Agent | `http/agent` | `Mozilla/5.0...` | 浏览器 UA |
+| 37 | HTTP方法 | `http/method` | `GET`, `POST` | HTTP 方法 |
 
 ### 特殊类型
 
 | # | 类型 | 标识符 | 样例 | 说明 |
 |---|------|--------|------|------|
-| 37 | 身份证 | `id_card` | `110101199001011234` | 18 位身份证 |
-| 38 | 手机号 | `mobile_phone` | `13800138000` | 11 位手机号 |
-| 39 | 协议文本 | `proto_text` | 协议格式 | 协议文本解析 |
-| 40 | 自动识别 | `auto` | 自动推断 | 自动类型推断 |
+| 38 | 身份证 | `id_card` | `110101199001011234` | 18 位身份证 |
+| 39 | 手机号 | `mobile_phone` | `13800138000` | 11 位手机号 |
+| 40 | 协议文本 | `proto_text` | 协议格式 | 协议文本解析 |
+| 41 | 自动识别 | `auto` | 自动推断 | 自动类型推断 |
 
 ---
 

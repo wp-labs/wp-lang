@@ -17,6 +17,7 @@ use crate::eval::value::parser::protocol::json::JsonP;
 use crate::eval::value::parser::protocol::json_exact::ExactJsonP;
 use crate::eval::value::parser::protocol::keyval::KeyValP;
 use crate::eval::value::parser::protocol::kvarr::KvArrP;
+use crate::eval::value::parser::protocol::obj::ObjP;
 use crate::eval::value::parser::protocol::proto_text::ProtoTextP;
 use crate::parser::error::{WplCodeError, WplCodeReason, WplCodeResult};
 use crate::parser::wpl_field::wpl_meta_from_name;
@@ -65,6 +66,7 @@ impl ParserFactory {
             DataType::KV => Some(Hold::new(KeyValP::default())),
             DataType::Json => Some(Hold::new(JsonP::default())),
             DataType::ExactJson => Some(Hold::new(ExactJsonP::default())),
+            DataType::Obj => Some(Hold::new(ObjP::default())),
             DataType::HttpRequest => Some(Hold::new(http::RequestP::default())),
             DataType::HttpStatus => Some(Hold::new(http::StatusP::default())),
             DataType::HttpAgent => Some(Hold::new(http::AgentP::default())),

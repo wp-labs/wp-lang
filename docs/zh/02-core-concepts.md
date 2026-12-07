@@ -387,6 +387,31 @@ status: active
 
 ---
 
+### JSON 整对象字段（obj）
+
+默认情况下 JSON 嵌套对象会被展平成 `<path>/<key>` 叶子字段。若希望把某个路径下的
+对象整体作为一个字段交给下游（例如 OML 做透传/合并），用 `obj@<path>`：
+
+```wpl
+# 把 metric 对象整体收成一个 Obj 字段，而不是 metric/op、metric/backend ...
+json(obj@metric, auto@values, auto@timestamps)
+```
+
+**输入：**
+```json
+{"metric":{"__name__":"pg.io.bytes.total","op":"read","backend":"wal"},"values":[1.0]}
+```
+
+**输出：**
+```
+metric: {__name__: pg.io.bytes.total, op: read, backend: wal}   # 类型为 obj
+values[0]: 1.0
+```
+
+对象内部的键不会被过滤：契约里没声明的动态 label 也会原样保留。
+
+---
+
 ### KV 子字段
 
 **基本语法：**
