@@ -25,7 +25,8 @@ impl PatternParser for TimeStampPSR {
         out: &mut Vec<DataField>,
     ) -> WResult<()> {
         let dt = alt((parse_timestamp_us, parse_timestamp_ms, parse_timestamp)).parse_next(data)?;
-        out.push(DataField::from_time(name, dt.naive_local()));
+        // epoch 本身是 UTC，落成 offset = +00:00 的锚定时间
+        out.push(DataField::from_time(name, dt));
         Ok(())
     }
     fn patten_gen(

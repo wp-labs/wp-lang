@@ -44,26 +44,87 @@ impl PatternParser for TimeCLF {
 #[cfg(test)]
 mod tests {
     use super::fast_apache_dt;
-    use chrono::NaiveDate;
+    use chrono::{FixedOffset, NaiveDate};
+
+    fn east(hours: i32) -> FixedOffset {
+        FixedOffset::east_opt(hours * 3600).expect("valid offset")
+    }
 
     #[test]
     fn test_fast_apache_plain() {
         let s = "06/Aug/2019:12:12:19 +0800 rest";
-        let (consumed, ndt) = fast_apache_dt(s).expect("parse");
-        assert_eq!(ndt.date(), NaiveDate::from_ymd_opt(2019, 8, 6).unwrap());
+        let (consumed, dt) = fast_apache_dt(s).expect("parse");
+        assert_eq!(dt.date(), NaiveDate::from_ymd_opt(2019, 8, 6).unwrap());
+        assert_eq!(dt.offset(), Some(east(8)));
         assert!(s[consumed..].starts_with(" rest"));
     }
 
     #[test]
     fn test_fast_apache_bracketed() {
         let s = "[06/Aug/2019:12:12:19 +0800] tail";
-        let (consumed, ndt) = fast_apache_dt(s).expect("parse");
-        assert_eq!(ndt.date(), NaiveDate::from_ymd_opt(2019, 8, 6).unwrap());
+        let (consumed, dt) = fast_apache_dt(s).expect("parse");
+        assert_eq!(dt.date(), NaiveDate::from_ymd_opt(2019, 8, 6).unwrap());
+        assert_eq!(dt.offset(), Some(east(8)));
         assert!(s[consumed..].starts_with(" tail"));
+    }
+
+    #[test]
+    fn test_fast_apache_utc_and_negative_offsets() {
+        let (_, dt) = fast_apache_dt("06/Aug/2019:12:12:19 +0000").expect("parse");
+        assert_eq!(dt.offset(), Some(east(0)));
+
+        let (_, dt) = fast_apache_dt("06/Aug/2019:12:12:19 -0500").expect("parse");
+        assert_eq!(dt.offset(), Some(east(-5)));
+
+        // 带冒号写法（部分代理/网关会这么写）
+        let (_, dt) = fast_apache_dt("06/Aug/2019:12:12:19 +08:00").expect("parse");
+        assert_eq!(dt.offset(), Some(east(8)));
+    }
+
+    #[test]
+    fn test_fast_apache_without_offset_stays_naive() {
+        let (_, dt) = fast_apache_dt("06/Aug/2019:12:12:19").expect("parse");
+        assert_eq!(dt.offset(), None);
+    }
+
+    #[test]
+    fn test_fast_apache_same_wall_clock_two_offsets() {
+        // issue #383：同一墙钟、两种合法偏移必须是两个瞬间
+        let (_, east8) = fast_apache_dt("[27/Nov/2026:14:04:00 +0800]").expect("parse");
+        let (_, utc) = fast_apache_dt("[27/Nov/2026:14:04:00 +0000]").expect("parse");
+        assert_eq!(east8.naive(), utc.naive());
+        assert_ne!(east8.offset(), utc.offset());
+        assert_eq!(east8.unix_millis(), Some(1_795_759_440_000));
+        assert_eq!(utc.unix_millis(), Some(1_795_788_240_000));
     }
 
     #[test]
     fn test_fast_apache_invalid() {
         assert!(fast_apache_dt("06-08-2019 12:12:19").is_none());
+    }
+
+    #[test]
+    fn test_fast_apache_half_hour_offset() {
+        let (_, dt) = fast_apache_dt("[27/Nov/2026:14:04:00 +0530]").expect("parse");
+        assert_eq!(
+            dt.offset(),
+            Some(FixedOffset::east_opt(5 * 3600 + 30 * 60).unwrap())
+        );
+    }
+
+    #[test]
+    fn test_fast_apache_without_zone_is_naive() {
+        let s = "[27/Nov/2026:14:04:00] tail";
+        let (consumed, dt) = fast_apache_dt(s).expect("parse");
+        assert_eq!(dt.offset(), None);
+        assert_eq!(&s[consumed..], " tail");
+    }
+
+    #[test]
+    fn test_fast_apache_malformed_zone_falls_back_to_naive() {
+        let s = "[27/Nov/2026:14:04:00 +9999] tail";
+        let (consumed, dt) = fast_apache_dt(s).expect("parse");
+        assert_eq!(dt.offset(), None);
+        assert_eq!(&s[consumed..], " tail");
     }
 }

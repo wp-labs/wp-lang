@@ -137,6 +137,61 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn test_time_clf_keeps_offset_from_issue_383() {
+        use chrono::FixedOffset;
+
+        let rule = r#"rule t { (time/clf:log_time<[,]>, _) }"#;
+        let ppl = WplEvaluator::from_code(rule).assert();
+
+        let (east8, _) = ppl.proc(0, "[27/Nov/2026:14:04:00 +0800] tail", 0).assert();
+        let (utc, _) = ppl.proc(0, "[27/Nov/2026:14:04:00 +0000] tail", 0).assert();
+
+        let Value::Time(east8) = east8.field("log_time").expect("log_time").get_value() else {
+            panic!("log_time should be Time")
+        };
+        let Value::Time(utc) = utc.field("log_time").expect("log_time").get_value() else {
+            panic!("log_time should be Time")
+        };
+
+        // 同一墙钟，偏移不同
+        assert_eq!(east8.naive(), utc.naive());
+        assert_eq!(
+            east8.offset(),
+            Some(FixedOffset::east_opt(8 * 3600).unwrap())
+        );
+        assert_eq!(utc.offset(), Some(FixedOffset::east_opt(0).unwrap()));
+        // 两个瞬间相差 8 小时（修复前两者相等）
+        assert_eq!(east8.unix_millis(), Some(1_795_759_440_000));
+        assert_eq!(utc.unix_millis(), Some(1_795_788_240_000));
+    }
+
+    #[test]
+    fn test_time_clf_without_offset_stays_naive() {
+        let rule = r#"rule t { (time/clf:log_time<[,]>, _) }"#;
+        let ppl = WplEvaluator::from_code(rule).assert();
+        let (record, _) = ppl.proc(0, "[27/Nov/2026:14:04:00] tail", 0).assert();
+
+        let Value::Time(dt) = record.field("log_time").expect("log_time").get_value() else {
+            panic!("log_time should be Time")
+        };
+        assert_eq!(dt.offset(), None);
+        assert_eq!(dt.unix_millis(), None);
+    }
+
+    #[test]
+    fn test_time_iso_keeps_offset_through_parser() {
+        let rule = r#"rule t { (time:log_time, _) }"#;
+        let ppl = WplEvaluator::from_code(rule).assert();
+        let (record, _) = ppl.proc(0, "2026-11-27T14:04:00+08:00 tail", 0).assert();
+
+        let Value::Time(dt) = record.field("log_time").expect("log_time").get_value() else {
+            panic!("log_time should be Time")
+        };
+        assert_eq!(dt.naive().to_string(), "2026-11-27 14:04:00");
+        assert_eq!(dt.unix_millis(), Some(1_795_759_440_000));
+    }
+
     fn report_err(rule: &str, data: &str) {
         let express = wpl_express.parse(rule).assert();
         let ppl = WplEvaluator::from(&express, None).assert();

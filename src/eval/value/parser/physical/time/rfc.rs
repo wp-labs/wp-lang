@@ -7,7 +7,7 @@ use crate::generator::{FieldGenConf, GenChannel};
 use crate::parser::error::WplCodeResult;
 use crate::winnow::Parser;
 use chrono::format::Fixed;
-use chrono::{Datelike, NaiveDate, NaiveTime};
+use chrono::{Datelike, FixedOffset, NaiveDate, NaiveTime};
 use winnow::ascii::{alpha1, digit1, multispace0, multispace1};
 use winnow::combinator::{alt, dispatch, fail, opt, peek, preceded};
 use winnow::error::StrContext;
@@ -18,17 +18,21 @@ use wp_model_core::model::{DataField, DateTimeValue};
 use wp_primitives::WResult;
 use wp_primitives::symbol::ctx_desc;
 
+/// 解析 RFC3339（chrono 的 relaxed 变体：允许空格分隔、缺冒号偏移、`UTC` 后缀）。
+///
+/// 时钟偏移统一按字面量落成 `FixedOffset`；按 RFC3339 表示「偏移未知」的 `-00:00`
+/// 也会被解析成 `+00:00`（项目约定：未知偏移只由「原文根本没有偏移」表达）。
 pub fn parse_rfc3339(data: &mut &str) -> WResult<DateTimeValue> {
     let items = &[chrono::format::Item::Fixed(Fixed::RFC3339)];
     // `map_err(|e| e.into())` is a no-op here; just use `?`
     let dt = parse_fixed(data, items)?;
-    Ok(dt.naive_local())
+    Ok(dt.into())
 }
 
 pub fn parse_rfc2822(data: &mut &str) -> WResult<DateTimeValue> {
     let items = &[chrono::format::Item::Fixed(Fixed::RFC2822)];
     let dt = parse_fixed(data, items)?;
-    Ok(dt.naive_local())
+    Ok(dt.into())
 }
 
 pub fn parse_time(data: &mut &str) -> WResult<DateTimeValue> {
@@ -58,7 +62,7 @@ fn parse_timep_inner(data: &mut &str, allow_fraction: bool) -> WResult<DateTimeV
     } else {
         0
     };
-    let _ = opt(alt((parse_zone_utc_z, parse_zone_2))).parse_next(data)?;
+    let zone = opt(alt((parse_zone_utc_z, parse_zone_numeric))).parse_next(data)?;
 
     let hour = parse_u32_digits(h).ok_or_else(|| {
         let cp = (*data).checkpoint();
@@ -92,7 +96,7 @@ fn parse_timep_inner(data: &mut &str, allow_fraction: bool) -> WResult<DateTimeV
             "time parse fail",
         ))
     })?;
-    Ok(date.and_time(time))
+    Ok(DateTimeValue::from_parts(date.and_time(time), zone))
 }
 
 // ----- helpers moved from old time.rs -----
@@ -120,13 +124,54 @@ fn parse_u32_digits(digits: &str) -> Option<u32> {
     Some(value)
 }
 
-fn parse_zone_utc_z<'a>(data: &mut &'a str) -> WResult<&'a str> {
-    literal("Z").parse_next(data)
+fn parse_zone_utc_z(data: &mut &str) -> WResult<FixedOffset> {
+    let _ = literal("Z").parse_next(data)?;
+    Ok(FixedOffset::east_opt(0).expect("UTC offset is always valid"))
 }
 
-fn parse_zone_2<'a>(data: &mut &'a str) -> WResult<&'a str> {
-    let flag = alt((literal("+"), literal("-")));
-    (multispace0, flag, digit1).map(|x| x.2).parse_next(data)
+// ±HH / ±HHMM / ±HH:MM
+fn parse_zone_numeric(data: &mut &str) -> WResult<FixedOffset> {
+    let (_, sign, hour, minute) = (
+        multispace0,
+        alt((literal("+"), literal("-"))),
+        digit1,
+        opt(preceded(literal(":"), digit1)),
+    )
+        .parse_next(data)?;
+
+    zone_from_parts(sign, hour, minute).ok_or_else(|| {
+        let cp = (*data).checkpoint();
+        winnow::error::ErrMode::Backtrack(wp_primitives::utils::context_error(
+            data,
+            &cp,
+            "time zone parse fail",
+        ))
+    })
+}
+
+fn zone_from_parts(sign: &str, hour: &str, minute: Option<&str>) -> Option<FixedOffset> {
+    let negative = sign == "-";
+    let (h, m) = match minute {
+        Some(m) => {
+            if hour.len() > 2 || m.len() > 2 {
+                return None;
+            }
+            (hour.parse::<i32>().ok()?, m.parse::<i32>().ok()?)
+        }
+        None => match hour.len() {
+            1 | 2 => (hour.parse::<i32>().ok()?, 0),
+            4 => (
+                hour[..2].parse::<i32>().ok()?,
+                hour[2..].parse::<i32>().ok()?,
+            ),
+            _ => return None,
+        },
+    };
+    if h > 23 || m > 59 {
+        return None;
+    }
+    let secs = (h * 3600 + m * 60) * if negative { -1 } else { 1 };
+    FixedOffset::east_opt(secs)
 }
 
 //2023-05-31 00:22:10.894600Z
@@ -445,12 +490,13 @@ mod tests {
         let mut input = "2026-01-17 18:38:51.468263000 [INFO]";
         let dt = parse_timep_inner(&mut input, true).expect("parse time with fraction");
         assert_eq!(
-            dt,
+            dt.naive(),
             NaiveDate::from_ymd_opt(2026, 1, 17)
                 .unwrap()
                 .and_hms_nano_opt(18, 38, 51, 468_263_000)
                 .unwrap()
         );
+        assert_eq!(dt.offset(), None);
         assert_eq!(input, " [INFO]");
     }
 
@@ -463,12 +509,90 @@ mod tests {
         )
         .expect("parse time without fraction when split by dot");
         assert_eq!(
-            dt,
+            dt.naive(),
             NaiveDate::from_ymd_opt(2026, 1, 17)
                 .unwrap()
                 .and_hms_opt(18, 38, 51)
                 .unwrap()
         );
+        assert_eq!(dt.offset(), None);
         assert_eq!(input, ".468263000 [INFO]");
+    }
+
+    #[test]
+    fn parse_timep_captures_zone_offsets() {
+        let utc = FixedOffset::east_opt(0).unwrap();
+
+        let mut input = "2023-05-31 00:22:10.894600Z tail";
+        let dt = parse_timep_inner(&mut input, true).expect("parse Z");
+        assert_eq!(dt.offset(), Some(utc));
+        assert_eq!(input, " tail");
+
+        let mut input = "2026-11-27 14:04:00+08:00 rest";
+        let dt = parse_timep_inner(&mut input, true).expect("parse +08:00");
+        assert_eq!(dt.offset(), Some(FixedOffset::east_opt(8 * 3600).unwrap()));
+        assert_eq!(input, " rest");
+
+        let mut input = "2026-11-27 14:04:00 -0500 rest";
+        let dt = parse_timep_inner(&mut input, true).expect("parse -0500");
+        assert_eq!(dt.offset(), Some(FixedOffset::east_opt(-5 * 3600).unwrap()));
+        assert_eq!(input, " rest");
+    }
+
+    #[test]
+    fn rfc2822_zone_names_resolve_to_offsets() {
+        let mut input = "Fri, 27 Nov 2026 14:04:00 GMT";
+        let dt = parse_rfc2822(&mut input).expect("parse GMT");
+        assert_eq!(dt.offset(), Some(FixedOffset::east_opt(0).unwrap()));
+
+        let mut input = "Fri, 09 Aug 2013 23:54:35 EST";
+        let dt = parse_rfc2822(&mut input).expect("parse EST");
+        assert_eq!(dt.offset(), Some(FixedOffset::east_opt(-5 * 3600).unwrap()));
+    }
+
+    #[test]
+    fn rfc3339_keeps_its_offset() {
+        let mut input = "2026-11-27T14:04:00.819+08:00";
+        let dt = parse_rfc3339(&mut input).expect("parse rfc3339");
+        assert_eq!(dt.offset(), Some(FixedOffset::east_opt(8 * 3600).unwrap()));
+
+        let mut input = "2026-11-27T14:04:00Z";
+        let dt = parse_rfc3339(&mut input).expect("parse rfc3339 utc");
+        assert_eq!(dt.offset(), Some(FixedOffset::east_opt(0).unwrap()));
+    }
+
+    #[test]
+    fn parse_timep_invalid_zone_leaves_offset_unknown() {
+        let mut input = "2026-11-27 14:04:00 +2400 rest";
+        let dt = parse_timep_inner(&mut input, true).expect("parse");
+        assert_eq!(dt.offset(), None);
+        // 非法 zone 整段回滚，不在时间后偷吃字节
+        assert_eq!(input, " +2400 rest");
+    }
+
+    #[test]
+    fn parse_timep_accepts_half_hour_and_extra_spaces() {
+        let mut input = "2026-11-27 14:04:00   +05:30 rest";
+        let dt = parse_timep_inner(&mut input, true).expect("parse");
+        assert_eq!(
+            dt.offset(),
+            Some(FixedOffset::east_opt(5 * 3600 + 30 * 60).unwrap())
+        );
+        assert_eq!(input, " rest");
+    }
+
+    #[test]
+    fn rfc3339_utc_suffix_and_minus_zero() {
+        // chrono 的 relaxed RFC3339 接受 `UTC`
+        let mut input = "2026-11-27 14:04:00 UTC";
+        let dt = parse_rfc3339(&mut input).expect("parse UTC");
+        assert_eq!(dt.offset(), Some(FixedOffset::east_opt(0).unwrap()));
+        assert_eq!(input, "");
+
+        // `-00:00` 在 RFC3339 里表示「偏移未知」，但项目约定按字面量落成 +00:00：
+        // 「未知」只由原文没有偏移表达（offset = None）
+        let mut input = "2026-11-27T14:04:00-00:00";
+        let dt = parse_rfc3339(&mut input).expect("parse -00:00");
+        assert_eq!(dt.offset(), Some(FixedOffset::east_opt(0).unwrap()));
     }
 }

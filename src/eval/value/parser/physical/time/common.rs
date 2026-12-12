@@ -1,6 +1,7 @@
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime};
 use winnow::Parser as _;
 use winnow::combinator::fail;
+use wp_model_core::model::DateTimeValue;
 use wp_primitives::symbol::ctx_desc;
 
 // Shared helper to parse a fixed chrono::format::Item sequence and advance input
@@ -27,7 +28,8 @@ pub fn parse_fixed<'a>(
 }
 
 // Strict fast-path CLF time: dd/Mon/yyyy:HH:MM:SS [+/-ZZZZ], optionally wrapped by [ ... ]
-pub fn fast_apache_dt(s: &str) -> Option<(usize, NaiveDateTime)> {
+// 原文里的偏移会被保留进 DateTimeValue（缺失时为 None）
+pub fn fast_apache_dt(s: &str) -> Option<(usize, DateTimeValue)> {
     let b = s.as_bytes();
     let mut off = 0usize;
     let had_bracket = if b.first() == Some(&b'[') {
@@ -108,17 +110,52 @@ pub fn fast_apache_dt(s: &str) -> Option<(usize, NaiveDateTime)> {
     let ndt = NaiveDateTime::new(date, time);
     // zone
     let mut i = 20usize;
+    let mut offset = None;
     if bb.get(i) == Some(&b' ') {
         i += 1;
+        let zone_start = i;
         while i < bb.len()
             && (bb[i].is_ascii_digit() || bb[i] == b'+' || bb[i] == b'-' || bb[i] == b':')
         {
             i += 1;
         }
+        offset = parse_numeric_zone(&bb[zone_start..i]);
     }
     let mut consumed = off + i;
     if had_bracket && b.get(consumed) == Some(&b']') {
         consumed += 1;
     }
-    Some((consumed, ndt))
+    Some((consumed, DateTimeValue::from_parts(ndt, offset)))
+}
+
+/// 解析 `±HHMM` / `±HH:MM` / `±HH` / `Z` 形式的偏移；无法识别时返回 `None`。
+/// 注意：无法识别与「没有偏移」都返回 `None`，调用方不能据此区分。
+pub fn parse_numeric_zone(bytes: &[u8]) -> Option<FixedOffset> {
+    if bytes.eq_ignore_ascii_case(b"z") {
+        return FixedOffset::east_opt(0);
+    }
+    let sign = match bytes.first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let rest = &bytes[1..];
+    let (hour, minute) = match rest.len() {
+        2 => (two_digits(rest)?, 0),
+        4 => (two_digits(&rest[0..2])?, two_digits(&rest[2..4])?),
+        5 if rest[2] == b':' => (two_digits(&rest[0..2])?, two_digits(&rest[3..5])?),
+        _ => return None,
+    };
+    if hour > 23 || minute > 59 {
+        return None;
+    }
+    let secs = (hour * 3600 + minute * 60) as i32 * sign;
+    FixedOffset::east_opt(secs)
+}
+
+fn two_digits(bytes: &[u8]) -> Option<u32> {
+    if bytes.len() != 2 || !bytes[0].is_ascii_digit() || !bytes[1].is_ascii_digit() {
+        return None;
+    }
+    Some(((bytes[0] - b'0') as u32) * 10 + (bytes[1] - b'0') as u32)
 }
